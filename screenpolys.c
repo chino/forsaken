@@ -1699,15 +1699,19 @@ void ResetCountDownBombTag( float Amount )
 /*===================================================================
 	Procedure	:	Scale of the crosshair and trojax power bar
 	Output		:	float	scale
-	Notes		:	CrosshairScaleSlider 0 means follow the text scale,
+	Notes		:	CrosshairScaleSlider 0 means scale with the screen height,
 					otherwise it is a fixed multiple of the original size.
 ===================================================================*/
 extern SLIDER CrosshairScaleSlider;
+extern render_info_t render_info;
 float CrosshairScale( void )
 {
+	int auto_scale;
 	if( CrosshairScaleSlider.value > 0 )
 		return (float) CrosshairScaleSlider.value;
-	return FontWidth / 8.0F;
+	// keep the size the crosshair had on a 480 line screen
+	auto_scale = render_info.window_size.cy / 480;
+	return (float) ( auto_scale > 1 ? auto_scale : 1 );
 }
 
 /*===================================================================

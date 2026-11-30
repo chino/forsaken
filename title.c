@@ -802,7 +802,7 @@ SLIDER DemoEyesSelect				= { 0, MAX_PLAYERS, 1, 0, 0, 0.0F };
 SLIDER FlagSfxSlider						= { 0, 10, 1, 10, 0, 0.0F };
 SLIDER WatchPlayerSelect				= { 0, MAX_PLAYERS+1, 1, 0, 0, 0.0F }; // which player's pov to watch
 SLIDER TextScaleSlider				= { 0, 5, 1, 1, 0, 0.0F, 0.0F, 0, false, NULL, NULL, SetTextScale };
-SLIDER CrosshairScaleSlider			= { 0, 5, 1, 0, 0, 0.0F, 0.0F, 0, false, NULL, NULL, NULL }; // 0 = follow text scale
+SLIDER CrosshairScaleSlider			= { 0, 5, 1, 0, 0, 0.0F, 0.0F, 0, false, NULL, NULL, NULL }; // 0 = scale with screen height
 
 bool ShowTeamInfo;
 bool MenuFrozen					= false;
