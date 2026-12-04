@@ -1,0 +1,183 @@
+name: Build
+
+# Builds every push and pull request with forsaken-libs (Linux, macOS)
+# and forsaken-libs-mingw32 (Windows), and keeps the binaries as
+# workflow artifacts named after the version, for example
+# projectx-1.18.2547-10-5b24870-WIN32.exe (last release, commits
+# since, short sha).
+#
+# release.yml reuses this with a build number (pxrv) to make release
+# binaries; then the names are 1.18.<build>-<sha>.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      pxrv:
+        description: release build number; empty describes the commit from the last release tag
+        type: string
+        default: ''
+    outputs:
+      name:
+        description: the version part of the file names
+        value: ${{ jobs.version.outputs.name }}
+
+permissions:
+  contents: read
+
+env:
+  # forsaken-libs fixes that are not merged yet: aarch64 config.guess,
+  # cmake 4 for openal-soft, BSD sed/find and Xcode 15 on macOS,
+  # openal-soft on aarch64, enet fragment checks and libpng on macOS 15
+  # (both on top of aarch64).
+  # Drop each one once it lands in ForsakenX/forsaken-libs.
+  LIBS_PATCHES: >-
+    aarch64-config-guess
+    cmake4-openal
+    macos-portability
+    openal-arm64-fpu
+    enet-fragment-checks
+    libpng-macos
+  LIBS_PATCHES_REPO: https://github.com/chino/forsaken-libs.git
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.v.outputs.name }}
+      pxrv: ${{ steps.v.outputs.pxrv }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # git describe needs the history and the release tags
+          fetch-depth: 0
+      - id: v
+        env:
+          BUILD: ${{ inputs.pxrv }}
+        run: |
+          sha=$(git rev-parse --short=7 HEAD)
+          if [ -n "$BUILD" ]; then
+            # a release: 1.18.<build>-<sha>
+            pxrv=$BUILD-$sha
+          else
+            # 1.18.<last release>-<commits since>-<sha>, as the Makefile does
+            pxrv=$(git describe --tags --long --abbrev=7 \
+                --match 'v1.18.*' --match 'v.1.18.*' 2>/dev/null |
+              sed -E 's/^v\.?1\.18\.//; s/-g([0-9a-f]+)$/-\1/')
+            [ -n "$pxrv" ] || pxrv=0-$sha
+          fi
+          echo "version 1.18.$pxrv"
+          echo "pxrv=$pxrv" >> "$GITHUB_OUTPUT"
+          echo "name=1.18.$pxrv" >> "$GITHUB_OUTPUT"
+
+  unix:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suffix: LINUX64
+            # like 1.18.2547: everything static except SDL 1.2 and GL
+            make-flags: STATIC=1
+          - os: ubuntu-24.04-arm
+            suffix: LINUXARM64
+            make-flags: STATIC=1
+          - os: macos-15
+            suffix: MACOS
+            # apple clang has no -pg, and macOS cannot link statically
+            make-flags: PROFILE=0
+    name: ${{ matrix.suffix }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # compilers and the headers SDL 1.2 builds against; the game's
+          # libraries themselves all come from forsaken-libs
+          sudo apt-get install -y autoconf automake libtool cmake \
+            libx11-dev libxext-dev libgl-dev libglu1-mesa-dev \
+            libasound2-dev libpulse-dev
+
+      - name: Install build tools (macos)
+        if: runner.os == 'macOS'
+        run: brew install autoconf automake libtool pkgconf
+
+      - name: Clone forsaken-libs
+        id: libs
+        run: |
+          git clone https://github.com/ForsakenX/forsaken-libs.git libs
+          cd libs
+          for b in $LIBS_PATCHES; do
+            git fetch --no-tags "$LIBS_PATCHES_REPO" "refs/heads/$b"
+            git -c user.name=ci -c user.email=ci@localhost \
+              merge --no-edit FETCH_HEAD
+          done
+          echo "rev=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            libs/lib
+            libs/include
+            libs/bin
+            libs/src/*.built
+          key: libs-${{ matrix.os }}-${{ steps.libs.outputs.rev }}
+
+      - name: Build forsaken-libs
+        run: ./libs/src/build.sh
+
+      - name: Build
+        run: ./libs/make.sh -j4 ${{ matrix.make-flags }} PXRV=${{ needs.version.outputs.pxrv }}
+
+      - name: Show linked libraries
+        run: ${{ runner.os == 'macOS' && 'otool -L' || 'ldd' }} projectx
+
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp projectx "out/projectx-${{ needs.version.outputs.name }}-${{ matrix.suffix }}"
+          if [ "$RUNNER_OS" = macOS ]; then
+            # libs/make.sh points the binary at @executable_path/libs/lib
+            mkdir -p out/libs/lib
+            cp libs/lib/*.dylib out/libs/lib/
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projectx-${{ needs.version.outputs.name }}-${{ matrix.suffix }}
+          path: out/
+
+  windows:
+    needs: version
+    name: WIN32
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MinGW
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686
+
+      - name: Clone forsaken-libs-mingw32
+        run: git clone --depth 1 https://github.com/ForsakenX/forsaken-libs-mingw32.git mingw
+
+      - name: Build
+        run: ./mingw/make.sh CC=i686-w64-mingw32-gcc -j4 PXRV=${{ needs.version.outputs.pxrv }}
+
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp projectx.exe "out/projectx-${{ needs.version.outputs.name }}-WIN32.exe"
+          cp mingw/bin/SDL.dll mingw/bin/OpenAL32.dll out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projectx-${{ needs.version.outputs.name }}-WIN32
+          path: out/

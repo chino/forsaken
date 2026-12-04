@@ -1,0 +1,130 @@
+name: Cut release
+
+# Makes the next release from master without typing a version:
+#
+#   gh workflow run release.yml -R ForsakenX/forsaken
+#
+# With -f dry_run=true it builds and packs but publishes nothing; the
+# zip and SHA256SUMS are kept as a workflow artifact.
+#
+# It finds the latest release tag (v1.18.N, or the old v.1.18.N),
+# adds 1 to the build number, builds master with it, packs the zip
+# like 1.18.2547 and publishes release v1.18.<N+1> with the zip and
+# SHA256 checksums. It only uses the workflow's own token.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: build and pack only; keep the zip as an artifact, publish nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  next:
+    runs-on: ubuntu-24.04
+    outputs:
+      pxrv: ${{ steps.n.outputs.pxrv }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: n
+        run: |
+          latest() {
+            gh release list -R "$1" --limit 100 --json tagName -q '.[].tagName' |
+              sed -nE 's/^v\.?1\.18\.([0-9]+)$/\1/p' | sort -n | tail -1
+          }
+          last=$(latest "$GITHUB_REPOSITORY")
+          # a fork with no releases yet (for testing) counts on from upstream
+          [ -n "$last" ] || last=$(latest ForsakenX/forsaken)
+          if [ -z "$last" ]; then
+            echo "::error::no v1.18.N or v.1.18.N release found"
+            exit 1
+          fi
+          echo "last build $last, next $((last + 1))"
+          echo "pxrv=$((last + 1))" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: next
+    uses: ./.github/workflows/build.yml
+    with:
+      pxrv: ${{ needs.next.outputs.pxrv }}
+
+  release:
+    needs: [next, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PXRV: ${{ needs.next.outputs.pxrv }}
+      NAME: ${{ needs.build.outputs.name }}
+      # the zip the new one is packed like: its data folder, dlls,
+      # configs and pilot examples are reused as they are
+      BASE_REPO: ForsakenX/forsaken
+      BASE_TAG: v.1.18.2547
+      BASE_ZIP: projectx_v1.18.2547.zip
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Pack
+        run: |
+          gh release download "$BASE_TAG" -R "$BASE_REPO" -p "$BASE_ZIP" -D base
+          mkdir stage
+          unzip -q "base/$BASE_ZIP" -d stage
+          p=stage/projectx
+          # drop the old binaries and leftovers, then add the new ones
+          rm -f "$p"/projectx-1.18.* "$p"/gmon.out
+          rm -rf "$p/scripts"
+          cp -r scripts "$p/scripts"
+          cp artifacts/projectx-* "$p/"
+          cp artifacts/SDL.dll artifacts/OpenAL32.dll "$p/"
+          if [ -d artifacts/libs ]; then cp -r artifacts/libs "$p/"; fi
+          chmod +x "$p"/projectx-*-LINUX* "$p"/projectx-*-MACOS
+          sed -i 's|^Main Site: .*|Main Site: https://github.com/ForsakenX/forsaken|' "$p/README.txt"
+          (cd stage && zip -qr9 "../projectx_v$NAME.zip" projectx)
+          ls -l "projectx_v$NAME.zip"
+
+      - name: Checksums
+        run: |
+          (cd stage/projectx && sha256sum projectx-*) > SHA256SUMS
+          sha256sum "projectx_v$NAME.zip" >> SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Keep the dry run's zip
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-projectx_v${{ env.NAME }}
+          path: |
+            projectx_v${{ env.NAME }}.zip
+            SHA256SUMS
+
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        run: |
+          {
+            echo "ForsakenX 1.18.$PXRV, built from ${GITHUB_SHA::7}."
+            echo
+            echo '### SHA256 checksums'
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "v1.18.$PXRV" -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "v1.18.$PXRV" \
+            --notes-file notes.md \
+            "projectx_v$NAME.zip" SHA256SUMS

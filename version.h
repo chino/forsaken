@@ -45,5 +45,7 @@
 
 // this should be plenty if not please increase this
 #define MAX_PXVersion 45
+// the tracker's hosting message is sized for this (net_tracker.c)
+typedef char PXVersion_fits_MAX_PXVersion[ sizeof(PXVersion) <= MAX_PXVersion + 1 ? 1 : -1 ];
 
 #endif

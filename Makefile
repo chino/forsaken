@@ -95,10 +95,12 @@ ifeq ($(STATIC),1)
   LIB+= -Wl,-dn
   PKG_CFG_OPTS= --static
 endif
-LIB+= `pkg-config $(PKG_CFG_OPTS) --libs $(LUA) $(LUA)-socket libenet libpng zlib openal` -lm
+# libm comes from the system below: a static glibc libm does not link
+LIB+= $(filter-out -lm,$(shell pkg-config $(PKG_CFG_OPTS) --libs $(LUA) $(LUA)-socket libenet libpng zlib openal))
 ifeq ($(STATIC),1)
   LIB+= -Wl,-dy
 endif
+LIB+= -lm
 
 # dynamic only libraries
 LIB+= `pkg-config --libs $(SDL_)`
@@ -134,6 +136,20 @@ ifeq ($(RENDER_DISABLED),1)
 else
   CFLAGS+= -DGL=$(GL)
 endif
+# build number shown in the version string (version.h). Releases
+# pass PXRV=<build>-<sha>; other builds describe themselves from the
+# last release tag as <build>-<commits since>-<sha>, or 0 without git.
+# Only the version string uses it; network compatibility is PXMPVINT.
+ifndef PXRV
+  PXRV := $(shell git describe --tags --long --abbrev=7 \
+	--match 'v1.18.*' --match 'v.1.18.*' 2>/dev/null | \
+	sed -E 's/^v\.?1\.18\.//; s/-g([0-9a-f]+)$$/-\1/')
+  ifeq ($(PXRV),)
+    PXRV := 0
+  endif
+endif
+CFLAGS+= -DPXRV=\"$(PXRV)\"
+
 CFLAGS+= -DNET_ENET_2 -DBSP -DLUA_USE_APICHECK -DTEXTURE_PNG -DSOUND_SUPPORT -DSOUND_OPENAL
 ifeq ($(DEBUG),1)
   CFLAGS+= -DDEBUG_ON -DDEBUG_COMP -DDEBUG_SPOTFX_SOUND -DDEBUG_VIEWPORT
